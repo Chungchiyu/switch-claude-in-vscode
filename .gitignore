@@ -1,2 +1,4 @@
-# Built packages (install.ps1 rebuilds them)
+# Built packages (install.ps1 / npm run package rebuild them)
 *.vsix
+dist/
+node_modules/

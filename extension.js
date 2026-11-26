@@ -1,4 +1,4 @@
-// Claude Account Switch: status-bar button that sets CLAUDE_CONFIG_DIR in the global (user)
+// Account Switcher for Claude Code: status-bar button that sets CLAUDE_CONFIG_DIR in the global (user)
 // claudeCode.environmentVariables setting. Claude Code 2.1.332 copies an absolute
 // CLAUDE_CONFIG_DIR from that setting into the env of the claude.exe it spawns.
 //   personal  = no entry (default %USERPROFILE%\.claude)
@@ -68,7 +68,7 @@ function createAccountDir(acc) {
   }
   const ps = path.join(PERSONAL_DIR, 'settings.json'), ws = path.join(d, 'settings.json');
   if (!fs.existsSync(ws) && fs.existsSync(ps)) fs.copyFileSync(ps, ws);
-  fs.writeFileSync(path.join(d, MARKER), 'Created by Claude Account Switch.\n');
+  fs.writeFileSync(path.join(d, MARKER), 'Created by Account Switcher for Claude Code.\n');
 }
 
 function claudeExe() {
@@ -84,7 +84,7 @@ function claudeExe() {
 function login(acc) {
   const exe = claudeExe();
   if (!exe) {
-    vscode.window.showErrorMessage('Claude Account Switch: could not find the Claude Code extension\'s bundled claude.exe.');
+    vscode.window.showErrorMessage('Account Switcher for Claude Code: could not find the Claude Code extension\'s bundled claude.exe.');
     return;
   }
   const t = vscode.window.createTerminal({
@@ -136,7 +136,7 @@ async function deleteAccount(refresh) {
     if (left.length) throw new Error(`links still present: ${left.join(', ')}`);
     fs.rmSync(d, { recursive: true, force: true });
   } catch (err) {
-    vscode.window.showErrorMessage(`Claude Account Switch: could not fully delete ${d}: ${err.message}. Nothing in .claude was touched.`);
+    vscode.window.showErrorMessage(`Account Switcher for Claude Code: could not fully delete ${d}: ${err.message}. Nothing in .claude was touched.`);
     refresh();
     return;
   }
@@ -213,7 +213,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function restartChats(acc) {
   let pids;
   try { pids = chatProcessIds(); } catch (err) {
-    vscode.window.showErrorMessage(`Claude Account Switch: could not list Claude processes: ${err.message}`);
+    vscode.window.showErrorMessage(`Account Switcher for Claude Code: could not list Claude processes: ${err.message}`);
     return;
   }
   if (!pids.length) {
@@ -256,7 +256,7 @@ async function addAccount(refresh) {
   try {
     createAccountDir(acc);
   } catch (err) {
-    vscode.window.showErrorMessage(`Claude Account Switch: could not create ${dirFor(acc)}: ${err.message}`);
+    vscode.window.showErrorMessage(`Account Switcher for Claude Code: could not create ${dirFor(acc)}: ${err.message}`);
     return;
   }
   await setAccount(acc);
@@ -286,7 +286,7 @@ function activate(context) {
     // Repair only (command palette): log in again to the currently selected account.
     vscode.commands.registerCommand('claudeAccountSwitch.login', () => {
       const acc = currentAccount();
-      if (acc === 'other') return vscode.window.showErrorMessage('Claude Account Switch: CLAUDE_CONFIG_DIR points to a folder this extension does not manage.');
+      if (acc === 'other') return vscode.window.showErrorMessage('Account Switcher for Claude Code: CLAUDE_CONFIG_DIR points to a folder this extension does not manage.');
       login(acc);
     }),
     vscode.commands.registerCommand('claudeAccountSwitch.restartChat', () => offerRestart(currentAccount(), false)),

@@ -1,10 +1,21 @@
 {
   "name": "claude-account-switch",
-  "displayName": "Claude Account Switch",
-  "description": "Status-bar button to switch Claude Code between accounts (personal, work, and any you add).",
-  "version": "0.10.0",
-  "publisher": "local",
+  "displayName": "Account Switcher for Claude Code",
+  "description": "Unofficial. Switch the Claude Code extension between accounts (personal, work, ...) from a status-bar button.",
+  "version": "1.0.0",
+  "publisher": "chungchiyu",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Chungchiyu/switch-claude-in-vscode.git"
+  },
+  "bugs": { "url": "https://github.com/Chungchiyu/switch-claude-in-vscode/issues" },
+  "homepage": "https://github.com/Chungchiyu/switch-claude-in-vscode#readme",
   "engines": { "vscode": "^1.94.0" },
+  "categories": ["Other"],
+  "keywords": ["claude", "claude code", "account", "switch", "multiple accounts"],
+  "extensionDependencies": ["anthropic.claude-code"],
   "main": "./extension.js",
   "activationEvents": ["onStartupFinished"],
   "contributes": {
@@ -15,5 +26,12 @@
       { "command": "claudeAccountSwitch.restartChat", "title": "Claude: Restart Chats on Current Account" },
       { "command": "claudeAccountSwitch.login", "title": "Claude: Log In Again to Current Account" }
     ]
+  },
+  "scripts": {
+    "prepackage": "node -e \"require('fs').mkdirSync('dist', { recursive: true })\"",
+    "package": "vsce package --target win32-x64 --out dist/"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.0"
   }
 }
