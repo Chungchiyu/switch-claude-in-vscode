@@ -1,0 +1,19 @@
+{
+  "name": "claude-account-switch",
+  "displayName": "Claude Account Switch",
+  "description": "Status-bar button to switch Claude Code between accounts (personal, work, and any you add).",
+  "version": "0.10.0",
+  "publisher": "local",
+  "engines": { "vscode": "^1.94.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "claudeAccountSwitch.pick", "title": "Claude: Switch Account" },
+      { "command": "claudeAccountSwitch.add", "title": "Claude: Add Account" },
+      { "command": "claudeAccountSwitch.delete", "title": "Claude: Delete Account" },
+      { "command": "claudeAccountSwitch.restartChat", "title": "Claude: Restart Chats on Current Account" },
+      { "command": "claudeAccountSwitch.login", "title": "Claude: Log In Again to Current Account" }
+    ]
+  }
+}

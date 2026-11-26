@@ -1,0 +1,2 @@
+# Built packages (install.ps1 rebuilds them)
+*.vsix
