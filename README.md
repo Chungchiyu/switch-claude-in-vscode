@@ -1,4 +1,4 @@
-# Account Switcher for Claude Code
+# Account Switch Button for Claude Code
 
 Switch the [Claude Code](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code)
 extension in VS Code between several Claude accounts, for example a personal and a work account,
