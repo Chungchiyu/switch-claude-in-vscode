@@ -2,7 +2,7 @@
   "name": "claude-account-switch",
   "displayName": "Claude Account Switch",
   "description": "Status-bar button to switch Claude Code between accounts (personal, work, and any you add).",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "publisher": "local",
   "engines": { "vscode": "^1.94.0" },
   "main": "./extension.js",

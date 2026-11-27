@@ -1,28 +1,39 @@
 // Claude Account Switch: status-bar button that sets CLAUDE_CONFIG_DIR in the global (user)
 // claudeCode.environmentVariables setting. Claude Code 2.1.332 copies an absolute
-// CLAUDE_CONFIG_DIR from that setting into the env of the claude.exe it spawns.
-//   personal  = no entry (default %USERPROFILE%\.claude)
-//   <name>    = %USERPROFILE%\.claude-<name>
+// CLAUDE_CONFIG_DIR from that setting into the env of the claude process it spawns.
+//   personal  = no entry (default ~/.claude, %USERPROFILE%\.claude on Windows)
+//   <name>    = ~/.claude-<name>
+// Supports Windows and Linux (including Remote-SSH, where it runs on the remote host).
 // Only NEW Claude Code sessions pick up a change.
 const vscode = require('vscode');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const IS_WIN = process.platform === 'win32';
+const CLAUDE_BIN = IS_WIN ? 'claude.exe' : 'claude';
 const HOME = os.homedir();
 const PERSONAL_DIR = path.join(HOME, '.claude');
-const SHARED = ['ide', 'projects', 'skills', 'plugins']; // junctioned to .claude
+const SHARED = ['ide', 'projects', 'skills', 'plugins']; // linked to .claude (junction / symlink)
 const MARKER = '.account-switch';
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SECTION = 'claudeCode';
 const KEY = 'environmentVariables';
 
 const isConfigDir = (name) => String(name).toUpperCase() === 'CLAUDE_CONFIG_DIR';
-const norm = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+const norm = (p) => {
+  const r = path.resolve(String(p)).replace(/[\\/]+$/, '');
+  return IS_WIN ? r.toLowerCase() : r; // only Windows paths are case-insensitive
+};
 const dirFor = (acc) => (acc === 'personal' ? PERSONAL_DIR : path.join(HOME, `.claude-${acc}`));
 const loggedIn = (acc) => fs.existsSync(path.join(dirFor(acc), '.credentials.json'));
+// How an account dir is shown to the user.
+const label = (acc) => {
+  const dir = acc === 'personal' ? '.claude' : `.claude-${acc}`;
+  return IS_WIN ? `%USERPROFILE%\\${dir}` : `~/${dir}`;
+};
 
-// Accounts = personal + every %USERPROFILE%\.claude-<name> dir that looks like a config dir.
+// Accounts = personal + every ~/.claude-<name> dir that looks like a config dir.
 function listAccounts() {
   const out = ['personal'];
   let names = [];
@@ -56,7 +67,7 @@ async function setAccount(acc) {
   await vscode.workspace.getConfiguration(SECTION).update(KEY, next, vscode.ConfigurationTarget.Global);
 }
 
-// Create %USERPROFILE%\.claude-<name>: junctions for shared dirs, copy of settings.json.
+// Create ~/.claude-<name>: links for shared dirs, copy of settings.json.
 function createAccountDir(acc) {
   const d = dirFor(acc);
   fs.mkdirSync(d, { recursive: true });
@@ -64,7 +75,7 @@ function createAccountDir(acc) {
     const link = path.join(d, s), target = path.join(PERSONAL_DIR, s);
     if (fs.existsSync(link)) continue;
     fs.mkdirSync(target, { recursive: true });
-    fs.symlinkSync(target, link, 'junction'); // junctions need no admin rights
+    fs.symlinkSync(target, link, 'junction'); // Windows: junction, no admin rights; elsewhere: symlink
   }
   const ps = path.join(PERSONAL_DIR, 'settings.json'), ws = path.join(d, 'settings.json');
   if (!fs.existsSync(ws) && fs.existsSync(ps)) fs.copyFileSync(ps, ws);
@@ -74,17 +85,17 @@ function createAccountDir(acc) {
 function claudeExe() {
   const ext = vscode.extensions.getExtension('anthropic.claude-code');
   if (!ext) return undefined;
-  const p = path.join(ext.extensionPath, 'resources', 'native-binary', 'claude.exe');
+  const p = path.join(ext.extensionPath, 'resources', 'native-binary', CLAUDE_BIN);
   return fs.existsSync(p) ? p : undefined;
 }
 
 // Log in through the CLI in a terminal whose CLAUDE_CONFIG_DIR is set explicitly.
 // Do NOT use the Claude panel's own sign-in screen: the extension saves that login to
-// %USERPROFILE%\.claude regardless of the selected account.
+// the default .claude regardless of the selected account.
 function login(acc) {
   const exe = claudeExe();
   if (!exe) {
-    vscode.window.showErrorMessage('Claude Account Switch: could not find the Claude Code extension\'s bundled claude.exe.');
+    vscode.window.showErrorMessage('Claude Account Switch: could not find the Claude Code extension\'s bundled ' + CLAUDE_BIN + '.');
     return;
   }
   const t = vscode.window.createTerminal({
@@ -97,14 +108,14 @@ function login(acc) {
   vscode.window.showInformationMessage(`Sign in with your "${acc}" account in the browser that opens.`);
 }
 
-// Delete %USERPROFILE%\.claude-<name>. The shared dirs inside are junctions into .claude,
+// Delete ~/.claude-<name>. The shared dirs inside are links into .claude,
 // so they are unlinked one by one first (never recursed into); the folder is only removed
 // recursively once no link is left in it.
 async function deleteAccount(refresh) {
   const others = listAccounts().filter((a) => a !== 'personal');
   if (others.length === 0) return vscode.window.showInformationMessage('Claude: there are no accounts to delete besides personal.');
   const pick = await vscode.window.showQuickPick(
-    others.map((a) => ({ label: a, description: `%USERPROFILE%\\.claude-${a}` })),
+    others.map((a) => ({ label: a, description: label(a) })),
     { placeHolder: 'Delete which Claude account? (personal cannot be deleted)' }
   );
   if (!pick) return;
@@ -130,7 +141,7 @@ async function deleteAccount(refresh) {
   try {
     for (const name of fs.readdirSync(d)) {
       const p = path.join(d, name);
-      if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p); // removes the junction itself, not its target
+      if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p); // removes the link itself, not its target
     }
     const left = fs.readdirSync(d).filter((n) => fs.lstatSync(path.join(d, n)).isSymbolicLink());
     if (left.length) throw new Error(`links still present: ${left.join(', ')}`);
@@ -144,15 +155,30 @@ async function deleteAccount(refresh) {
   vscode.window.showInformationMessage(`Claude: deleted account "${acc}".`);
 }
 
-// An open chat keeps the claude.exe it started with, so it stays on its old account.
-// Restart = end only the chat processes: the claude.exe children of this extension host
+// An open chat keeps the claude process it started with, so it stays on its old account.
+// Restart = end only the chat processes: the claude children of this extension host
 // (Claude Code runs in the same host) started with "--input-format stream-json". The chat
 // then relaunches with its same session id (on the next message, or via the chat's own
-// Restart button), and the new claude.exe reads the newly selected account.
+// Restart button), and the new process reads the newly selected account.
 const cp = require('child_process');
 const SYS32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 
+// Linux: same filter as below, read straight from /proc.
+function linuxChatProcessIds() {
+  return fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)).filter((pid) => {
+    try {
+      const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+      if (Number(/^PPid:\s*(\d+)/m.exec(status)?.[1]) !== process.pid) return false;
+      const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+      return path.basename(argv[0]) === 'claude' &&
+        argv.some((a, i) => a === '--input-format' && argv[i + 1] === 'stream-json');
+    } catch { return false; } // exited while we were looking
+  }).map(Number);
+}
+
 function chatProcessIds() {
+  if (process.platform === 'linux') return linuxChatProcessIds();
+  if (!IS_WIN) throw new Error(`restarting chats is not supported on ${process.platform}`);
   const ps = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} and Name='claude.exe'" | ` +
     `Where-Object { $_.CommandLine -like '*--input-format stream-json*' } | ForEach-Object { $_.ProcessId }`;
   const r = cp.spawnSync(path.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -196,14 +222,25 @@ function ctrlCStatus(pid) {
 // whether it worked is judged by the chat process exiting.
 const sendCtrlC = (pid) => ![2, 3].includes(ctrlCStatus(pid).status);
 
+// Linux: SIGINT is the signal that makes claude exit with code 0 (SIGTERM gives 143).
+function interrupt(pid) {
+  if (IS_WIN) return sendCtrlC(pid);
+  try { process.kill(pid, 'SIGINT'); return true; } catch { return false; }
+}
+
+function forceKill(pid) {
+  if (IS_WIN) cp.spawnSync(path.join(SYS32, 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+  else try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+}
+
 // Returns { graceful, forced } counts. Exported for tests.
 async function stopProcesses(pids) {
-  const tried = pids.filter((pid) => sendCtrlC(pid));
+  const tried = pids.filter((pid) => interrupt(pid));
   for (let i = 0; i < 25 && tried.some(isAlive); i++) await sleep(200); // up to 5 s
   let forced = 0;
   for (const pid of pids) {
     if (!isAlive(pid)) continue;
-    cp.spawnSync(path.join(SYS32, 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    forceKill(pid);
     forced++;
   }
   return { graceful: pids.length - forced, forced };
@@ -223,7 +260,7 @@ async function restartChats(acc) {
   const { forced } = await stopProcesses(pids);
   vscode.window.showInformationMessage(
     `Claude: restarted ${pids.length} chat${pids.length > 1 ? 's' : ''} on "${acc}". Send your next message to continue the same conversation.` +
-    (forced ? ' (If the chat shows "process exited with code 1", click Restart in the chat.)' : ''));
+    (forced ? ' (If the chat shows that the process exited or was terminated, click Restart in the chat.)' : ''));
 }
 
 const RESTART = 'Restart Claude chat';
@@ -241,7 +278,7 @@ async function addAccount(refresh) {
   const existing = listAccounts();
   const name = await vscode.window.showInputBox({
     title: 'Add Claude account',
-    prompt: 'Account name (lowercase letters, digits, dashes). Its config goes in %USERPROFILE%\\.claude-<name>.',
+    prompt: 'Account name (lowercase letters, digits, dashes). Its config goes in ' + label('<name>') + '.',
     placeHolder: 'e.g. client-a',
     validateInput: (v) => {
       v = v.trim();
@@ -297,7 +334,7 @@ function activate(context) {
       for (const a of accounts) {
         picks.push({
           label: (a === cur ? '$(check) ' : '$(blank) ') + a,
-          description: (a === 'personal' ? '%USERPROFILE%\\.claude' : `%USERPROFILE%\\.claude-${a}`) + (loggedIn(a) ? '' : '  (not logged in)'),
+          description: label(a) + (loggedIn(a) ? '' : '  (not logged in)'),
           value: { op: 'switch', acc: a },
         });
       }
