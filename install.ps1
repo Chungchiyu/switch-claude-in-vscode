@@ -32,9 +32,10 @@ $code = Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\bin\code.cmd'
 & $code --install-extension $vsix --force
 if ($LASTEXITCODE -ne 0) { throw "code --install-extension failed with exit code $LASTEXITCODE" }
 
-# Pre-Marketplace builds were installed as local.claude-account-switch; remove that copy
-# so there is only one status-bar button.
-if ((& $code --list-extensions) -contains 'local.claude-account-switch') {
-    & $code --uninstall-extension local.claude-account-switch
+# Earlier builds were installed under other publisher IDs (e.g. local.claude-account-switch);
+# remove those copies so there is only one status-bar button.
+$current = "$($pkg.publisher).$($pkg.name)"
+foreach ($id in (& $code --list-extensions)) {
+    if ($id -like "*.$($pkg.name)" -and $id -ne $current) { & $code --uninstall-extension $id }
 }
 "done. Reload VS Code to load the new version."
