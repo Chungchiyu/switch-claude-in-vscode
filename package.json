@@ -1,5 +1,5 @@
 {
-  "name": "claude-account-switch",
+  "name": "claude-code-account-switch-button",
   "displayName": "Account Switcher for Claude Code",
   "description": "Unofficial. Switch the Claude Code extension between accounts (personal, work, ...) from a status-bar button.",
   "version": "1.0.0",
