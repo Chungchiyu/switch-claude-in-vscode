@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Optional auto-switch (off by default): when a chat stops because the account reached its claude.ai
+  usage limit, switch to the next logged-in account with usage left and restart that chat on it.
+  Turn it on or off from the button's menu or with `Claude: Toggle Auto-Switch When Out of Usage`.
+- The menu and the button's tooltip show which accounts are out of usage and until when.
+
 ## 1.1.0
 
 - Linux (x64) support, including Remote-SSH windows connected to a Linux host.

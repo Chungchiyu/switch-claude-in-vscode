@@ -22,6 +22,7 @@ Click **`Claude: <account>`** at the right end of the status bar. The menu has:
 |---|---|
 | **personal**, **work**, ... | Switch to that account. New Claude Code chats use it. |
 | **Restart Claude chats on this account...** | Make the chats that are already open use the selected account (see below). |
+| **Auto-switch when out of usage** | Turn automatic switching on or off (see below). Off by default. |
 | **Add a new account...** | Create an account and log in to it. |
 | **Delete an account...** | Sign an account out and delete its folder. Not offered for `personal`. |
 
@@ -48,6 +49,27 @@ a notification offers:
 
 Restarting stops any reply that is in progress. Run `/status` in the chat to check which account it uses.
 
+### Switching automatically when an account runs out of usage
+
+Turn on **Auto-switch when out of usage** in the menu (or the setting
+`claudeAccountSwitch.autoSwitchOnLimit`). While it is on, the button shows a sync icon after the account name.
+
+When a chat stops with a claude.ai usage limit message ("You've hit your ... limit"), the extension:
+
+1. remembers that the account is out of usage until its reset time (shown in the menu and the button's tooltip);
+2. switches to the next account that is logged in and has usage left;
+3. restarts only that chat on the new account. Other chats keep running.
+
+Then send `continue` (or your next message) in the chat; it carries on in the same conversation.
+Claude Code does not let other extensions send a message into a chat, so this last step is yours.
+
+If no other account has usage left, nothing is switched and a notification says when the first one resets.
+Short "temporarily overloaded" errors are not counted as running out of usage. Picking an account by
+hand clears its out-of-usage mark.
+
+> Check that your accounts' terms allow this, for example whether your employer lets you use a work
+> account for other work.
+
 ## Commands
 
 | Command | |
@@ -57,6 +79,7 @@ Restarting stops any reply that is in progress. Run `/status` in the chat to che
 | `Claude: Delete Account` | Same as **Delete an account...**. |
 | `Claude: Restart Chats on Current Account` | Restarts the open chats on the selected account. |
 | `Claude: Log In Again to Current Account` | Opens the terminal login for the selected account, for example when its login has expired. |
+| `Claude: Toggle Auto-Switch When Out of Usage` | Turns automatic switching on or off. |
 
 ## How it works
 
@@ -72,9 +95,12 @@ Restarting stops any reply that is in progress. Run `/status` in the chat to che
 - Restarting a chat asks its Claude process to exit cleanly (Ctrl+Break on Windows, `SIGINT` on
   Linux); if it is still running after 5 seconds it is ended forcibly, and the chat may then show
   that the process exited or was terminated (click **Restart** in the chat).
+- Auto-switch watches the chat transcripts in `.claude/projects` (shared by all accounts)
+  for the usage-limit message Claude Code writes there. It reads nothing else and never reads login files.
 
 The extension makes no network requests of its own and stores nothing outside the folders and the
-setting described above.
+settings described above, apart from its own small state files (out-of-usage times, last switch) in
+VS Code's storage for this extension.
 
 ## Limitations
 

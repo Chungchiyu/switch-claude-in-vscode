@@ -2,7 +2,7 @@
   "name": "claude-code-account-switch-button",
   "displayName": "Account Switch Button for Claude Code",
   "description": "Unofficial. Switch the Claude Code extension between accounts (personal, work, ...) from a status-bar button.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "Nickchung",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -24,8 +24,20 @@
       { "command": "claudeAccountSwitch.add", "title": "Claude: Add Account" },
       { "command": "claudeAccountSwitch.delete", "title": "Claude: Delete Account" },
       { "command": "claudeAccountSwitch.restartChat", "title": "Claude: Restart Chats on Current Account" },
-      { "command": "claudeAccountSwitch.login", "title": "Claude: Log In Again to Current Account" }
-    ]
+      { "command": "claudeAccountSwitch.login", "title": "Claude: Log In Again to Current Account" },
+      { "command": "claudeAccountSwitch.toggleAutoSwitch", "title": "Claude: Toggle Auto-Switch When Out of Usage" }
+    ],
+    "configuration": {
+      "title": "Account Switch Button for Claude Code",
+      "properties": {
+        "claudeAccountSwitch.autoSwitchOnLimit": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "When a Claude chat stops because the account reached its claude.ai usage limit, switch to the next logged-in account that has usage left and restart that chat on it. Send \"continue\" in the chat to carry on."
+        }
+      }
+    }
   },
   "scripts": {
     "prepackage": "node -e \"require('fs').mkdirSync('dist', { recursive: true })\"",

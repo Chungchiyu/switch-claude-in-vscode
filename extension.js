@@ -129,7 +129,7 @@ async function deleteAccount(refresh) {
   );
   if (ok !== 'Delete') return;
 
-  if (currentAccount() === acc) { await setAccount('personal'); refresh(); }
+  if (currentAccount() === acc) { await setAccountTracked('personal'); refresh(); }
 
   const exe = claudeExe();
   if (exe && loggedIn(acc)) {
@@ -163,29 +163,44 @@ async function deleteAccount(refresh) {
 const cp = require('child_process');
 const SYS32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 
+const resumeId = (cmdline) => (/--resume[= ]([0-9a-f-]{36})/i.exec(cmdline) || [])[1];
+
 // Linux: same filter as below, read straight from /proc.
-function linuxChatProcessIds() {
-  return fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)).filter((pid) => {
+function linuxChatProcesses() {
+  let bootMs = 0;
+  try { bootMs = Number(/^btime\s+(\d+)/m.exec(fs.readFileSync('/proc/stat', 'utf8'))[1]) * 1000; } catch { /* ignore */ }
+  const out = [];
+  for (const pid of fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n))) {
     try {
       const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
-      if (Number(/^PPid:\s*(\d+)/m.exec(status)?.[1]) !== process.pid) return false;
+      if (Number(/^PPid:\s*(\d+)/m.exec(status)?.[1]) !== process.pid) continue;
       const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-      return path.basename(argv[0]) === 'claude' &&
-        argv.some((a, i) => a === '--input-format' && argv[i + 1] === 'stream-json');
-    } catch { return false; } // exited while we were looking
-  }).map(Number);
+      if (path.basename(argv[0]) !== 'claude' ||
+        !argv.some((a, i) => a === '--input-format' && argv[i + 1] === 'stream-json')) continue;
+      // field 22 of /proc/<pid>/stat = start time in clock ticks (100 per second) after boot
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+      out.push({ pid: Number(pid), created: bootMs && ticks ? bootMs + ticks * 10 : Date.now(), sessionId: resumeId(argv.join(' ')) });
+    } catch { /* exited while we were looking */ }
+  }
+  return out;
 }
 
-function chatProcessIds() {
-  if (process.platform === 'linux') return linuxChatProcessIds();
+// Chat processes of this window: [{ pid, created (ms), sessionId (from --resume, or undefined for a new chat) }].
+function chatProcesses() {
+  if (process.platform === 'linux') return linuxChatProcesses();
   if (!IS_WIN) throw new Error(`restarting chats is not supported on ${process.platform}`);
   const ps = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} and Name='claude.exe'" | ` +
-    `Where-Object { $_.CommandLine -like '*--input-format stream-json*' } | ForEach-Object { $_.ProcessId }`;
+    `Where-Object { $_.CommandLine -like '*--input-format stream-json*' } | ForEach-Object { ` +
+    `'{0}|{1}|{2}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), $_.CommandLine }`;
   const r = cp.spawnSync(path.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
   if (r.error) throw r.error;
-  return (r.stdout || '').split(/\s+/).filter((s) => /^\d+$/.test(s)).map(Number);
+  return (r.stdout || '').split(/\r?\n/).map((l) => /^(\d+)\|(\d+)\|(.*)$/.exec(l)).filter(Boolean).map((m) => ({
+    pid: Number(m[1]), created: Number(m[2]), sessionId: resumeId(m[3]),
+  }));
 }
+const chatProcessIds = () => chatProcesses().map((p) => p.pid);
 
 // Ctrl+Break makes claude.exe exit with code 0, which the chat does not report as an error
 // (a forced kill exits 1 and shows "Claude Code process exited with code 1"). Ctrl+C is
@@ -274,6 +289,181 @@ async function offerRestart(acc, justSwitched) {
   else if (b === NEW_CHAT) await vscode.commands.executeCommand('claude-vscode.newConversation');
 }
 
+// ---- Auto-switch when an account is out of usage (setting claudeAccountSwitch.autoSwitchOnLimit) ----
+// Every account's config dir junctions "projects" to .claude\projects, so all chat transcripts
+// land there. When a claude.ai usage limit stops a reply, claude.exe appends a synthetic
+// assistant line: {"type":"assistant","isApiErrorMessage":true,"error":"rate_limit",
+// "apiError":"usage_limit_reached","apiErrorParams":{"rate_limit_info":{"status":"rejected",
+// "resetsAt":<unix s>,"rateLimitType":"five_hour"}},"sessionId":...}. Short "capacity" 429s
+// carry apiErrorIsTransient and are ignored.
+const PROJECTS = path.join(PERSONAL_DIR, 'projects');
+const AUTO_KEY = 'autoSwitchOnLimit';
+const DEFAULT_LIMIT_MS = 5 * 60 * 60 * 1000; // when the reset time is unknown
+let stateDir; // context.globalStorageUri, shared by all VS Code windows
+
+const autoSwitchOn = () => vscode.workspace.getConfiguration('claudeAccountSwitch').get(AUTO_KEY) === true;
+
+// Returns { sessionId, uuid, timestamp, resetsAt, kind } for a usage-limit line, else null. Exported for tests.
+function limitInfo(line) {
+  let o;
+  try { o = JSON.parse(line); } catch { return null; }
+  if (!o || o.type !== 'assistant' || o.isApiErrorMessage !== true || o.apiErrorIsTransient === true) return null;
+  const info = (o.apiErrorParams && o.apiErrorParams.rate_limit_info) || {};
+  const text = ((o.message && Array.isArray(o.message.content)) ? o.message.content : [])
+    .map((c) => (c && c.type === 'text' ? c.text : '')).join(' ');
+  const usage = ['usage_limit_reached', 'model_requires_usage_credits'].includes(o.apiError) ||
+    (o.error === 'rate_limit' && (info.status === 'rejected' || /hit your .*limit|usage limit/i.test(text)));
+  if (!usage) return null;
+  let resetsAt = Number(info.resetsAt) || undefined;
+  if (resetsAt && resetsAt < 1e12) resetsAt *= 1000;
+  return { sessionId: o.sessionId, uuid: o.uuid, timestamp: Date.parse(o.timestamp) || Date.now(), resetsAt, kind: info.rateLimitType };
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value, null, 2));
+}
+// { <account>: resetsAt ms } for accounts known to be out of usage; expired entries dropped.
+function limits() {
+  const all = readJson(path.join(stateDir, 'limits.json'), {});
+  const now = Date.now();
+  return Object.fromEntries(Object.entries(all).filter(([, t]) => typeof t === 'number' && t > now));
+}
+function markLimited(acc, until) {
+  writeJson(path.join(stateDir, 'limits.json'), { ...limits(), [acc]: until });
+}
+function clearLimited(acc) {
+  const l = limits(); delete l[acc]; writeJson(path.join(stateDir, 'limits.json'), l);
+}
+const fmtTime = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
+// Several VS Code windows see the same transcript line; the first to create the claim file acts.
+function claim(uuid) {
+  if (!uuid || !/^[0-9a-zA-Z-]{8,64}$/.test(uuid)) return true;
+  const dir = path.join(stateDir, 'claims');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, uuid), String(process.pid), { flag: 'wx' });
+    return true;
+  } catch { return false; }
+}
+function pruneClaims() {
+  const dir = path.join(stateDir, 'claims');
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      const p = path.join(dir, n);
+      if (Date.now() - fs.statSync(p).mtimeMs > 86400000) fs.unlinkSync(p);
+    }
+  } catch { /* ignore */ }
+}
+
+// Calls onLimit(info) for each usage-limit line appended to a transcript after start.
+function watchTranscripts(onLimit) {
+  const startedAt = Date.now();
+  const offsets = new Map(), rest = new Map(), timers = new Map();
+  const scan = (file) => {
+    let st;
+    try { st = fs.statSync(file); } catch { offsets.delete(file); rest.delete(file); return; }
+    let off = offsets.get(file);
+    // First sight of a file: read only its tail; the timestamp filter below drops old lines.
+    if (off === undefined || st.size < off) { off = Math.max(0, st.size - 256 * 1024); rest.set(file, ''); }
+    if (st.size === off) { offsets.set(file, off); return; }
+    const len = Math.min(st.size - off, 8 * 1024 * 1024);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, len, off); } finally { fs.closeSync(fd); }
+    offsets.set(file, off + len);
+    const lines = ((rest.get(file) || '') + buf.toString('utf8')).split('\n');
+    rest.set(file, lines.pop()); // incomplete last line, finished by a later write
+    for (const l of lines) {
+      if (!l.includes('isApiErrorMessage')) continue;
+      const info = limitInfo(l);
+      if (info && info.timestamp >= startedAt - 5000) onLimit(info);
+    }
+  };
+  let w;
+  try {
+    fs.mkdirSync(PROJECTS, { recursive: true });
+    w = fs.watch(PROJECTS, { recursive: true }, (_ev, name) => {
+      if (!name || !String(name).endsWith('.jsonl')) return;
+      const file = path.join(PROJECTS, String(name));
+      clearTimeout(timers.get(file));
+      timers.set(file, setTimeout(() => { timers.delete(file); try { scan(file); } catch { /* ignore */ } }, 300));
+    });
+  } catch (err) {
+    console.error(`Account Switch Button for Claude Code: cannot watch ${PROJECTS}: ${err.message}`);
+    return { dispose() {} };
+  }
+  return { dispose() { w.close(); for (const t of timers.values()) clearTimeout(t); } };
+}
+
+// The account whose limit was hit: the one selected when that chat process started.
+function accountAt(time) {
+  const s = readJson(path.join(stateDir, 'last-switch.json'), null);
+  return s && typeof s.at === 'number' && time < s.at ? s.from : currentAccount();
+}
+async function setAccountTracked(acc) {
+  const from = currentAccount();
+  await setAccount(acc);
+  if (stateDir && from !== acc) writeJson(path.join(stateDir, 'last-switch.json'), { from, to: acc, at: Date.now() });
+}
+
+let handling = Promise.resolve();
+function onLimitHit(info, refresh) {
+  handling = handling.then(() => handleLimit(info, refresh)).catch((err) =>
+    vscode.window.showErrorMessage(`Account Switch Button for Claude Code: auto-switch failed: ${err.message}`));
+}
+
+async function handleLimit(info, refresh) {
+  if (!autoSwitchOn()) return;
+  // Act only in the window that runs this chat: its process has --resume=<session>, or,
+  // for a chat started fresh, no --resume at all.
+  const procs = chatProcesses();
+  let mine = procs.filter((p) => p.sessionId && p.sessionId === info.sessionId);
+  if (!mine.length) mine = procs.filter((p) => !p.sessionId);
+  if (!mine.length || !claim(info.uuid)) return;
+
+  const from = accountAt(Math.min(...mine.map((p) => p.created)));
+  const until = info.resetsAt || Date.now() + DEFAULT_LIMIT_MS;
+  if (from !== 'other') markLimited(from, until);
+  refresh();
+
+  const cur = currentAccount();
+  const l = limits();
+  let to = cur;
+  if (cur === from || l[cur]) {
+    const accs = listAccounts();
+    const i = accs.indexOf(from);
+    const order = [...accs.slice(i + 1), ...accs.slice(0, Math.max(i, 0))];
+    to = order.find((a) => a !== from && loggedIn(a) && !l[a]);
+  }
+  if (!to) {
+    const soonest = Math.min(...Object.values(limits()));
+    vscode.window.showWarningMessage(
+      `Claude: "${from}" is out of usage and no other logged-in account has usage left.` +
+      (Number.isFinite(soonest) ? ` The first one resets ${fmtTime(soonest)}.` : ''));
+    return;
+  }
+  if (to !== cur) { await setAccountTracked(to); refresh(); }
+  const { forced } = await stopProcesses(mine.map((p) => p.pid));
+  const b = await vscode.window.showInformationMessage(
+    `Claude: "${from}" is out of usage (resets ${fmtTime(until)}). Switched to "${to}" and restarted the chat. ` +
+    'Send "continue" in the chat to carry on.' +
+    (forced ? ' (If the chat shows that the process exited or was terminated, click Restart in the chat.)' : ''),
+    'Turn off auto-switch');
+  if (b) await setAutoSwitch(false);
+}
+
+async function setAutoSwitch(on) {
+  await vscode.workspace.getConfiguration('claudeAccountSwitch').update(AUTO_KEY, on, vscode.ConfigurationTarget.Global);
+  vscode.window.showInformationMessage(on
+    ? 'Claude: auto-switch is on. When an account runs out of usage, the chat switches to the next logged-in account.'
+    : 'Claude: auto-switch is off.');
+}
+
 async function addAccount(refresh) {
   const existing = listAccounts();
   const name = await vscode.window.showInputBox({
@@ -296,22 +486,27 @@ async function addAccount(refresh) {
     vscode.window.showErrorMessage(`Account Switch Button for Claude Code: could not create ${dirFor(acc)}: ${err.message}`);
     return;
   }
-  await setAccount(acc);
+  await setAccountTracked(acc);
   refresh();
   login(acc);
 }
 
 function activate(context) {
+  stateDir = context.globalStorageUri.fsPath;
+  pruneClaims();
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   item.command = 'claudeAccountSwitch.pick';
 
   const refresh = () => {
     const acc = currentAccount();
     const warn = acc !== 'other' && !loggedIn(acc);
-    item.text = `$(account) Claude: ${acc}${warn ? ' (not logged in)' : ''}`;
-    item.tooltip = acc === 'other'
+    const auto = autoSwitchOn();
+    const out = Object.entries(limits()).map(([a, t]) => `"${a}" is out of usage until ${fmtTime(t)}.`).join('\n');
+    item.text = `$(account) Claude: ${acc}${warn ? ' (not logged in)' : ''}${auto ? ' $(sync)' : ''}`;
+    item.tooltip = (acc === 'other'
       ? 'CLAUDE_CONFIG_DIR in claudeCode.environmentVariables points somewhere else. Click to switch.'
-      : `New Claude Code sessions use the "${acc}" account (${dirFor(acc)}). Click to switch.`;
+      : `New Claude Code sessions use the "${acc}" account (${dirFor(acc)}). Click to switch.`) +
+      `\nAuto-switch when out of usage: ${auto ? 'on' : 'off'}.` + (out ? `\n${out}` : '');
     item.backgroundColor = acc === 'personal' ? undefined : new vscode.ThemeColor('statusBarItem.warningBackground');
     item.show();
   };
@@ -327,19 +522,27 @@ function activate(context) {
       login(acc);
     }),
     vscode.commands.registerCommand('claudeAccountSwitch.restartChat', () => offerRestart(currentAccount(), false)),
+    vscode.commands.registerCommand('claudeAccountSwitch.toggleAutoSwitch', () => setAutoSwitch(!autoSwitchOn())),
     vscode.commands.registerCommand('claudeAccountSwitch.pick', async () => {
       const cur = currentAccount();
       const accounts = listAccounts();
+      const lim = limits();
       const picks = [{ label: 'Switch to', kind: vscode.QuickPickItemKind.Separator }];
       for (const a of accounts) {
         picks.push({
           label: (a === cur ? '$(check) ' : '$(blank) ') + a,
-          description: label(a) + (loggedIn(a) ? '' : '  (not logged in)'),
+          description: label(a) + (loggedIn(a) ? '' : '  (not logged in)') +
+            (lim[a] ? `  (out of usage until ${fmtTime(lim[a])})` : ''),
           value: { op: 'switch', acc: a },
         });
       }
       picks.push({ label: 'Accounts', kind: vscode.QuickPickItemKind.Separator });
       picks.push({ label: '$(debug-restart) Restart Claude chats on this account...', description: 'ends only the chat processes', value: { op: 'restart' } });
+      picks.push({
+        label: (autoSwitchOn() ? '$(pass-filled) ' : '$(circle-large-outline) ') + 'Auto-switch when out of usage',
+        description: autoSwitchOn() ? 'on, click to turn off' : 'off, click to turn on',
+        value: { op: 'auto' },
+      });
       picks.push({ label: '$(add) Add a new account...', value: { op: 'add' } });
       if (accounts.length > 1) picks.push({ label: '$(trash) Delete an account...', value: { op: 'delete' } });
       const choice = await vscode.window.showQuickPick(picks, { placeHolder: `Claude account for new sessions (now: ${cur})` });
@@ -348,8 +551,10 @@ function activate(context) {
       if (op === 'add') return addAccount(refresh);
       if (op === 'delete') return deleteAccount(refresh);
       if (op === 'restart') return offerRestart(cur, false);
+      if (op === 'auto') return setAutoSwitch(!autoSwitchOn());
       if (acc === cur) return;
-      await setAccount(acc);
+      if (lim[acc]) clearLimited(acc); // chosen by hand: try it again
+      await setAccountTracked(acc);
       refresh();
       if (!loggedIn(acc)) {
         const b = await vscode.window.showWarningMessage(`Claude: switched to "${acc}", which is not logged in yet.`, 'Log in now');
@@ -358,7 +563,10 @@ function activate(context) {
       }
       await offerRestart(acc, true);
     }),
-    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration(`${SECTION}.${KEY}`)) refresh(); }),
+    watchTranscripts((info) => onLimitHit(info, refresh)),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration(`${SECTION}.${KEY}`) || e.affectsConfiguration(`claudeAccountSwitch.${AUTO_KEY}`)) refresh();
+    }),
     vscode.window.onDidCloseTerminal(() => refresh()),
     vscode.window.onDidChangeWindowState((s) => { if (s.focused) refresh(); })
   );
@@ -366,4 +574,4 @@ function activate(context) {
 }
 
 function deactivate() {}
-module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus } };
+module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts } };
