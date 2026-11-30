@@ -16,7 +16,20 @@ from a button in the status bar.
 
 ## How to use
 
-Click **`Claude: <account>`** at the right end of the status bar. The menu has:
+The button at the right end of the status bar shows the Claude icon and the account in use, for
+example **personal**.
+
+**Hover over it** to see every account with its claude.ai usage, and buttons for everything:
+
+- for each account: usage bars for the 5-hour session limit and the weekly limits, with their reset
+  times, and a **Switch** button (or **Log in** if it is not logged in yet);
+- **Restart chats**, **Auto-switch: on/off**, **Add account**, **Delete account** and **Log in again**.
+
+The usage numbers are the ones Claude Code itself last saved for that account, so they are only as
+current as that account's last use (the hover shows how old they are). A window that has reset since
+then shows 0%.
+
+**Click it** to open the same options as a menu:
 
 | Item | What it does |
 |---|---|
@@ -104,6 +117,8 @@ hand clears its out-of-usage mark.
 - Restarting a chat asks its Claude process to exit cleanly (Ctrl+Break on Windows, `SIGINT` on
   Linux); if it is still running after 5 seconds it is ended forcibly, and the chat may then show
   that the process exited or was terminated (click **Restart** in the chat).
+- The hover's usage bars come from the usage Claude Code caches in each account's `.claude.json`
+  (`.claude.json` in your home folder for `personal`). The extension reads only that entry.
 - Auto-switch watches the chat transcripts in `.claude/projects` (shared by all accounts)
   for the usage-limit message Claude Code writes there. It reads nothing else and never reads login files.
 

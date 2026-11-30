@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+- Hovering the status-bar button shows every account with usage bars (5-hour session and weekly
+  limits, with reset times) and buttons: Switch / Log in per account, Restart chats, Auto-switch
+  on/off, Add account, Delete account, Log in again.
+- The button shows the Claude icon (VS Code 1.144 and later) and the account name.
+
 ## 1.3.0
 
 - Auto-switch now continues the chat by itself on Windows: after switching, it types `continue` into

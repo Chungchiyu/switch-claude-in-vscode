@@ -553,25 +553,153 @@ async function addAccount(refresh) {
   login(acc);
 }
 
+// ---- Usage per account ----
+// Claude Code caches each account's claude.ai usage (the numbers its own usage view shows) in
+// that account's .claude.json as "cachedUsageUtilization": { fetchedAtMs, utilization: {
+// limits: [{ kind, percent, resets_at, scope }], five_hour, seven_day } }. It is refreshed by
+// Claude Code while that account is in use; nothing here talks to the network or reads logins.
+// personal (no CLAUDE_CONFIG_DIR) keeps .claude.json in the home folder itself.
+const configFileFor = (acc) => (acc === 'personal' ? path.join(HOME, '.claude.json') : path.join(dirFor(acc), '.claude.json'));
+const usageCache = new Map(); // file -> { mtimeMs, value }
+
+// Returns { fetchedAt, rows: [{ label, percent, resetsAt }] } or null. Exported for tests.
+function readUsage(acc) {
+  const file = configFileFor(acc);
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  const hit = usageCache.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs) return hit.value;
+  let value = null;
+  try {
+    const c = JSON.parse(fs.readFileSync(file, 'utf8')).cachedUsageUtilization;
+    const u = c && c.utilization;
+    if (u) {
+      const rows = [];
+      const names = { session: 'Session (5 h)', weekly_all: 'Weekly' };
+      if (Array.isArray(u.limits) && u.limits.length) {
+        for (const l of u.limits) {
+          if (!l || typeof l.percent !== 'number') continue;
+          const model = l.scope && l.scope.model && l.scope.model.display_name;
+          rows.push({ label: names[l.kind] || (model ? `Weekly · ${model}` : String(l.kind || 'Limit').replace(/_/g, ' ')), percent: l.percent, resetsAt: Date.parse(l.resets_at) || undefined });
+        }
+      } else {
+        for (const [k, n] of [['five_hour', 'Session (5 h)'], ['seven_day', 'Weekly']]) {
+          if (u[k] && typeof u[k].utilization === 'number') rows.push({ label: n, percent: u[k].utilization, resetsAt: Date.parse(u[k].resets_at) || undefined });
+        }
+      }
+      if (rows.length) value = { fetchedAt: Number(c.fetchedAtMs) || st.mtimeMs, rows };
+    }
+  } catch { /* unreadable or being written: show no usage */ }
+  usageCache.set(file, { mtimeMs: st.mtimeMs, value });
+  return value;
+}
+
+const HOVER_COMMANDS = ['claudeAccountSwitch.switchTo', 'claudeAccountSwitch.loginTo', 'claudeAccountSwitch.restartChat',
+  'claudeAccountSwitch.toggleAutoSwitch', 'claudeAccountSwitch.add', 'claudeAccountSwitch.delete', 'claudeAccountSwitch.login',
+  'workbench.action.openSettings'];
+const BAR = 12;
+function bar(percent) {
+  const p = Math.max(0, Math.min(100, Math.round(percent)));
+  const n = Math.round((p / 100) * BAR);
+  return '█'.repeat(n) + '░'.repeat(BAR - n);
+}
+function ago(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+const cmdLink = (text, command, args) =>
+  `[${text}](command:${command}${args ? '?' + encodeURIComponent(JSON.stringify(args)) : ''} "${text.replace(/\$\([^)]*\)\s*/g, '')}")`;
+const esc = (s) => String(s).replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');
+
+function buildHover() {
+  const cur = currentAccount();
+  const lim = limits();
+  const auto = autoSwitchOn();
+  const accounts = listAccounts();
+  const md = new vscode.MarkdownString('', true);
+  md.isTrusted = { enabledCommands: HOVER_COMMANDS };
+  md.supportHtml = true;
+  const out = [];
+  out.push(`**Claude accounts** &nbsp; ${cmdLink('$(gear)', 'workbench.action.openSettings', ['claudeAccountSwitch'])}`);
+  out.push('');
+  if (cur === 'other') out.push('$(warning) CLAUDE_CONFIG_DIR points to a folder this extension does not manage.\n');
+  for (const a of accounts) {
+    const isCur = a === cur;
+    const state = !loggedIn(a) ? ' · $(circle-slash) not logged in' : lim[a] ? ` · $(error) out of usage until ${esc(fmtTime(lim[a]))}` : '';
+    const action = isCur ? '$(check) in use' : cmdLink('$(arrow-swap) Switch', 'claudeAccountSwitch.switchTo', [a]);
+    out.push('---');
+    out.push(`${isCur ? '$(account)' : '$(person)'} **${esc(a)}**${state} &nbsp;&nbsp; ${action}`);
+    out.push('');
+    const u = loggedIn(a) ? readUsage(a) : null;
+    if (u) {
+      out.push('| | | | |', '|:--|:--|--:|:--|');
+      for (const r of u.rows) {
+        const reset = r.resetsAt && r.resetsAt <= Date.now();
+        const p = reset ? 0 : r.percent;
+        out.push(`| ${esc(r.label)} | \`${bar(p)}\` | ${Math.round(p)}% | ${r.resetsAt ? (reset ? 'reset since update' : 'resets ' + esc(fmtTime(r.resetsAt))) : ''} |`);
+      }
+      out.push('');
+      out.push(`<sub>Updated ${ago(u.fetchedAt)}${isCur ? '' : ', when this account was last used'}</sub>`);
+    } else if (loggedIn(a)) {
+      out.push('<sub>No usage data yet: it appears after this account is used in a Claude chat.</sub>');
+    } else {
+      out.push(cmdLink('$(sign-in) Log in', 'claudeAccountSwitch.loginTo', [a]));
+    }
+    out.push('');
+  }
+  out.push('---');
+  const actions = [
+    cmdLink('$(debug-restart) Restart chats', 'claudeAccountSwitch.restartChat'),
+    cmdLink(auto ? '$(pass-filled) Auto-switch: on' : '$(circle-large-outline) Auto-switch: off', 'claudeAccountSwitch.toggleAutoSwitch'),
+    cmdLink('$(add) Add account', 'claudeAccountSwitch.add'),
+  ];
+  if (accounts.length > 1) actions.push(cmdLink('$(trash) Delete account', 'claudeAccountSwitch.delete'));
+  if (cur !== 'other') actions.push(cmdLink('$(sign-in) Log in again', 'claudeAccountSwitch.login'));
+  out.push(actions.join(' &nbsp;·&nbsp; '));
+  md.appendMarkdown(out.join('\n'));
+  return md;
+}
+
+// The built-in codicon $(claude) exists in VS Code 1.144 and later.
+function claudeIcon() {
+  const [maj, min] = vscode.version.split('.').map(Number);
+  return maj > 1 || (maj === 1 && min >= 144) ? '$(claude)' : '$(account)';
+}
+
+async function switchTo(acc, refresh) {
+  if (acc === currentAccount() || !listAccounts().includes(acc)) return;
+  if (limits()[acc]) clearLimited(acc); // chosen by hand: try it again
+  await setAccountTracked(acc);
+  refresh();
+  if (!loggedIn(acc)) {
+    const b = await vscode.window.showWarningMessage(`Claude: switched to "${acc}", which is not logged in yet.`, 'Log in now');
+    if (b) login(acc);
+    return;
+  }
+  await offerRestart(acc, true);
+}
+
 function activate(context) {
   stateDir = context.globalStorageUri.fsPath;
   pruneClaims();
-  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  const item = vscode.window.createStatusBarItem('claudeAccountSwitch.button', vscode.StatusBarAlignment.Right, 100);
+  item.name = 'Claude Account Switch';
   item.command = 'claudeAccountSwitch.pick';
 
   const refresh = () => {
     const acc = currentAccount();
     const warn = acc !== 'other' && !loggedIn(acc);
-    const auto = autoSwitchOn();
-    const out = Object.entries(limits()).map(([a, t]) => `"${a}" is out of usage until ${fmtTime(t)}.`).join('\n');
-    item.text = `$(account) Claude: ${acc}${warn ? ' (not logged in)' : ''}${auto ? ' $(sync)' : ''}`;
-    item.tooltip = (acc === 'other'
-      ? 'CLAUDE_CONFIG_DIR in claudeCode.environmentVariables points somewhere else. Click to switch.'
-      : `New Claude Code sessions use the "${acc}" account (${dirFor(acc)}). Click to switch.`) +
-      `\nAuto-switch when out of usage: ${auto ? 'on' : 'off'}.` + (out ? `\n${out}` : '');
+    item.text = `${claudeIcon()} ${acc}${warn ? ' (not logged in)' : ''}${autoSwitchOn() ? ' $(sync)' : ''}`;
+    item.tooltip = buildHover();
     item.backgroundColor = acc === 'personal' ? undefined : new vscode.ThemeColor('statusBarItem.warningBackground');
     item.show();
   };
+  // Usage numbers change while chats run; keep the hover current.
+  const timer = setInterval(refresh, 60000);
+  context.subscriptions.push({ dispose: () => clearInterval(timer) });
 
   context.subscriptions.push(
     item,
@@ -583,6 +711,9 @@ function activate(context) {
       if (acc === 'other') return vscode.window.showErrorMessage('Account Switch Button for Claude Code: CLAUDE_CONFIG_DIR points to a folder this extension does not manage.');
       login(acc);
     }),
+    // Used by the hover's buttons.
+    vscode.commands.registerCommand('claudeAccountSwitch.switchTo', (acc) => switchTo(String(acc), refresh)),
+    vscode.commands.registerCommand('claudeAccountSwitch.loginTo', (acc) => { if (listAccounts().includes(String(acc))) login(String(acc)); }),
     vscode.commands.registerCommand('claudeAccountSwitch.restartChat', () => offerRestart(currentAccount(), false)),
     vscode.commands.registerCommand('claudeAccountSwitch.toggleAutoSwitch', () => setAutoSwitch(!autoSwitchOn())),
     vscode.commands.registerCommand('claudeAccountSwitch.pick', async () => {
@@ -614,16 +745,7 @@ function activate(context) {
       if (op === 'delete') return deleteAccount(refresh);
       if (op === 'restart') return offerRestart(cur, false);
       if (op === 'auto') return setAutoSwitch(!autoSwitchOn());
-      if (acc === cur) return;
-      if (lim[acc]) clearLimited(acc); // chosen by hand: try it again
-      await setAccountTracked(acc);
-      refresh();
-      if (!loggedIn(acc)) {
-        const b = await vscode.window.showWarningMessage(`Claude: switched to "${acc}", which is not logged in yet.`, 'Log in now');
-        if (b) login(acc);
-        return;
-      }
-      await offerRestart(acc, true);
+      return switchTo(acc, refresh);
     }),
     watchTranscripts((info) => onLimitHit(info, refresh)),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -636,4 +758,4 @@ function activate(context) {
 }
 
 function deactivate() {}
-module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts, typeKeys } };
+module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts, typeKeys, readUsage, buildHover } };
