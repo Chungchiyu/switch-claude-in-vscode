@@ -8,7 +8,7 @@ from a button in the status bar.
 
 ## Requirements
 
-- Windows (x64).
+- Windows (x64) or Linux (x64). In a Remote-SSH window the extension runs on the remote Linux host.
 - VS Code 1.94 or later with the Claude Code extension (`anthropic.claude-code`) installed.
   Tested with Claude Code 2.1.332.
 - Claude Code running in its chat panel (side bar or editor tab), not in terminal mode
@@ -60,17 +60,18 @@ Restarting stops any reply that is in progress. Run `/status` in the chat to che
 
 ## How it works
 
-- Each account has its own Claude config folder: `personal` is `%USERPROFILE%\.claude`, any other
-  account `<name>` is `%USERPROFILE%\.claude-<name>`.
-- Switching sets or removes `CLAUDE_CONFIG_DIR` in your user setting `claudeCode.environmentVariables`.
-  Claude Code passes it to every new `claude.exe` it starts. Other entries in that setting are kept.
+- Each account has its own Claude config folder in your home folder (`%USERPROFILE%` on Windows):
+  `personal` is `.claude`, any other account `<name>` is `.claude-<name>`.
+- Switching sets or removes `CLAUDE_CONFIG_DIR` in your user setting `claudeCode.environmentVariables`
+  (stored in the remote machine's settings in a Remote-SSH window).
+  Claude Code passes it to every new Claude process it starts. Other entries in that setting are kept.
 - A new account folder links `ide`, `projects`, `skills` and `plugins` to the `personal` folder,
   so all accounts share conversation history, IDE integration, skills and plugins. `settings.json`
   is copied, so later changes to it are not shared.
 - Deleting an account removes those links first and never deletes anything in the `personal` folder.
-- Restarting a chat sends its `claude.exe` a Ctrl+Break so it exits cleanly; if it is still running
-  after 5 seconds it is ended forcibly, and the chat may then show "process exited with code 1"
-  (click **Restart** in the chat).
+- Restarting a chat asks its Claude process to exit cleanly (Ctrl+Break on Windows, `SIGINT` on
+  Linux); if it is still running after 5 seconds it is ended forcibly, and the chat may then show
+  that the process exited or was terminated (click **Restart** in the chat).
 
 The extension makes no network requests of its own and stores nothing outside the folders and the
 setting described above.
@@ -79,14 +80,14 @@ setting described above.
 
 - The selected account applies to the whole of VS Code, not per workspace: Claude Code only reads
   `claudeCode.environmentVariables` from user settings.
-- Remote windows (Remote-SSH, WSL, Dev Containers) are not supported: there Claude Code runs on the
-  remote machine.
-- Windows only.
+- In a remote window the accounts live on the remote machine, so log in to them there.
+- WSL and Dev Containers have not been tested.
+- macOS is not supported.
 
 ## Uninstalling
 
 Switch to `personal` first (or delete the `CLAUDE_CONFIG_DIR` entry from `claudeCode.environmentVariables`
-in your user `settings.json`), then uninstall the extension. Account folders `%USERPROFILE%\.claude-<name>`
+in your user `settings.json`), then uninstall the extension. Account folders `.claude-<name>`
 are left in place; delete them from the menu before uninstalling if you no longer need them.
 
 ## License
