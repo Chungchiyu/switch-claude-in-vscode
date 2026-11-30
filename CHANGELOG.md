@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+- Auto-switch now continues the chat by itself on Windows: after switching, it types `continue` into
+  that chat and presses Enter, only while this VS Code window is the active window.
+
 ## 1.2.0
 
 - Optional auto-switch (off by default): when a chat stops because the account reached its claude.ai

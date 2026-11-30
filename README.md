@@ -58,10 +58,19 @@ When a chat stops with a claude.ai usage limit message ("You've hit your ... lim
 
 1. remembers that the account is out of usage until its reset time (shown in the menu and the button's tooltip);
 2. switches to the next account that is logged in and has usage left;
-3. restarts only that chat on the new account. Other chats keep running.
+3. restarts only that chat on the new account. Other chats keep running;
+4. on Windows, brings that chat forward, types `continue` into its input box and presses Enter, so
+   the conversation carries on by itself on the new account.
 
-Then send `continue` (or your next message) in the chat; it carries on in the same conversation.
-Claude Code does not let other extensions send a message into a chat, so this last step is yours.
+Claude Code has no way for another extension to send a message into a chat, so step 4 types real
+keystrokes. To keep them from landing anywhere else, it only types while this VS Code window is the
+active window, and checks that again before pressing Enter. It skips typing when text is selected in
+an editor (Claude Code would add the selection to the message), in remote windows (Remote-SSH: the
+extension runs on the remote machine) and on Linux. When it skips, the notification says why; send
+`continue` yourself.
+
+Because the keys are real, typing in VS Code at the very moment a limit is hit may mix your keys
+with `continue`.
 
 If no other account has usage left, nothing is switched and a notification says when the first one resets.
 Short "temporarily overloaded" errors are not counted as running out of usage. Picking an account by

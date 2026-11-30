@@ -449,18 +449,80 @@ async function handleLimit(info, refresh) {
   }
   if (to !== cur) { await setAccountTracked(to); refresh(); }
   const { forced } = await stopProcesses(mine.map((p) => p.pid));
+  const typed = forced ? 'not tried' : await typeContinue(info.sessionId);
+  const head = `Claude: "${from}" is out of usage (resets ${fmtTime(until)}). Switched to "${to}" and restarted the chat. `;
   const b = await vscode.window.showInformationMessage(
-    `Claude: "${from}" is out of usage (resets ${fmtTime(until)}). Switched to "${to}" and restarted the chat. ` +
-    'Send "continue" in the chat to carry on.' +
-    (forced ? ' (If the chat shows that the process exited or was terminated, click Restart in the chat.)' : ''),
+    head + (typed === true
+      ? 'Sent "continue" in the chat.'
+      : `Send "continue" in the chat to carry on (not typed automatically: ${typed === 'not tried'
+        ? 'the chat had to be ended forcibly; if it shows that the process exited, click Restart in the chat'
+        : typed}).`),
     'Turn off auto-switch');
   if (b) await setAutoSwitch(false);
+}
+
+// ---- Typing "continue" into the chat ----
+// Claude Code offers no command that sends a message into an open chat, so this brings the
+// chat forward, focuses its input box and types the keys with SendInput (Windows only; in a
+// remote window the extension runs on the remote host and cannot reach the keyboard).
+// Unicode key events are used so an IME (e.g. Chinese input) cannot compose the letters.
+// Before typing and again before Enter, the foreground window must belong to this VS Code
+// (the main Code.exe = parent of this extension host) and this window must have focus.
+const TYPE_PS = [
+  'param([int]$Main, [string]$Text)',
+  'Add-Type -TypeDefinition @"',
+  'using System; using System.Runtime.InteropServices; using System.Collections.Generic;',
+  'public static class AsbKeys {',
+  '  [StructLayout(LayoutKind.Sequential)] public struct KI { public ushort vk; public ushort scan; public uint flags; public uint time; public IntPtr extra; }',
+  '  [StructLayout(LayoutKind.Explicit, Size = 40)] public struct IN { [FieldOffset(0)] public uint type; [FieldOffset(8)] public KI ki; }',
+  '  [DllImport("user32.dll")] static extern uint SendInput(uint n, IN[] i, int cb);',
+  '  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();',
+  '  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);',
+  '  public static uint FgPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }',
+  '  static IN Key(ushort vk, ushort scan, uint flags) { IN x = new IN(); x.type = 1; x.ki.vk = vk; x.ki.scan = scan; x.ki.flags = flags; return x; }',
+  '  static uint Send(List<IN> l) { return SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(IN))); }',
+  '  public static uint Text(string s) { List<IN> l = new List<IN>(); foreach (char c in s) { l.Add(Key(0, c, 4)); l.Add(Key(0, c, 6)); } return Send(l); }',
+  '  public static uint Enter() { return Send(new List<IN> { Key(0x0D, 0, 0), Key(0x0D, 0, 2) }); }',
+  '}',
+  '"@',
+  'if ([AsbKeys]::FgPid() -ne $Main) { exit 5 }',
+  'if ([AsbKeys]::Text($Text) -eq 0) { exit 7 }',
+  'Start-Sleep -Milliseconds 200',
+  'if ([AsbKeys]::FgPid() -ne $Main) { exit 6 }',
+  'if ([AsbKeys]::Enter() -eq 0) { exit 7 }',
+  'exit 0',
+].join('\n');
+
+function typeKeys(mainPid, text) {
+  const r = cp.spawnSync(path.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `& { ${TYPE_PS} } ${mainPid} '${text}'`],
+    { windowsHide: true, timeout: 30000, encoding: 'utf8' });
+  return r.error ? -1 : r.status;
+}
+
+// Returns true when typed, else the reason it was not.
+async function typeContinue(sessionId) {
+  if (!IS_WIN) return 'only supported on Windows';
+  if (vscode.env.remoteName) return 'remote window';
+  if (sessionId) {
+    try { await vscode.commands.executeCommand('claude-vscode.primaryEditor.open', sessionId); } catch { /* still try focus */ }
+  }
+  await sleep(600);
+  // Claude Code's focus command adds a selected editor range to the chat as an @-mention; avoid that.
+  const ed = vscode.window.activeTextEditor;
+  if (ed && !ed.selection.isEmpty) return 'text is selected in the editor';
+  await vscode.commands.executeCommand('claude-vscode.focus');
+  await sleep(800);
+  if (!vscode.window.state.focused) return 'VS Code was not the active window';
+  const s = typeKeys(process.ppid, 'continue');
+  if (s === 0) return true;
+  return s === 5 || s === 6 ? 'another window had focus' : `typing failed (code ${s})`;
 }
 
 async function setAutoSwitch(on) {
   await vscode.workspace.getConfiguration('claudeAccountSwitch').update(AUTO_KEY, on, vscode.ConfigurationTarget.Global);
   vscode.window.showInformationMessage(on
-    ? 'Claude: auto-switch is on. When an account runs out of usage, the chat switches to the next logged-in account.'
+    ? 'Claude: auto-switch is on. When an account runs out of usage, the chat switches to the next logged-in account and continues.'
     : 'Claude: auto-switch is off.');
 }
 
@@ -574,4 +636,4 @@ function activate(context) {
 }
 
 function deactivate() {}
-module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts } };
+module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts, typeKeys } };
