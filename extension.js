@@ -33,6 +33,46 @@ const label = (acc) => {
   return IS_WIN ? `%USERPROFILE%\\${dir}` : `~/${dir}`;
 };
 
+// Display names. An account's id is fixed by its folder (personal = .claude, <id> = .claude-<id>);
+// the name shown everywhere can be changed and lives in the user setting
+// claudeAccountSwitch.accountNames ({ <id>: "<name>" }). Folders are never renamed: .claude is
+// Claude Code's default, and a folder in use by a running chat cannot be moved on Windows.
+const NAMES_KEY = 'accountNames';
+const MAX_NAME = 40;
+function customNames() {
+  const v = vscode.workspace.getConfiguration('claudeAccountSwitch').get(NAMES_KEY);
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+}
+const displayName = (acc) => {
+  const n = customNames()[acc];
+  return typeof n === 'string' && n.trim() ? n.trim() : acc;
+};
+async function saveName(acc, name) {
+  const all = { ...customNames() };
+  const next = !name || name === acc ? undefined : name;
+  if (all[acc] === next) return;
+  if (next === undefined) delete all[acc]; else all[acc] = next;
+  await vscode.workspace.getConfiguration('claudeAccountSwitch')
+    .update(NAMES_KEY, Object.keys(all).length ? all : undefined, vscode.ConfigurationTarget.Global);
+}
+// Error text, or undefined when `name` can be used for account `except` (undefined = a new account).
+function nameProblem(name, except) {
+  if (!name) return 'Enter a name.';
+  if (name.length > MAX_NAME) return `Use at most ${MAX_NAME} characters.`;
+  if (/[\u0000-\u001f]/.test(name)) return 'The name cannot contain line breaks or control characters.';
+  const clash = listAccounts().find((a) => a !== except && displayName(a).toLowerCase() === name.toLowerCase());
+  return clash ? `Another account is already called "${displayName(clash)}".` : undefined;
+}
+// Folder id for a new account named `name`: ASCII letters and digits of the name, else "account".
+function idFor(name) {
+  const base = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28).replace(/-+$/, '') || 'account';
+  const taken = new Set(['personal', 'other', ...listAccounts()]);
+  for (let i = 1; ; i++) {
+    const id = i === 1 ? base : `${base}-${i}`;
+    if (!taken.has(id) && !fs.existsSync(dirFor(id))) return id;
+  }
+}
+
 // Accounts = personal + every ~/.claude-<name> dir that looks like a config dir.
 function listAccounts() {
   const out = ['personal'];
@@ -99,13 +139,13 @@ function login(acc) {
     return;
   }
   const t = vscode.window.createTerminal({
-    name: `Claude login (${acc})`,
+    name: `Claude login (${displayName(acc)})`,
     shellPath: exe,
     shellArgs: ['auth', 'login'],
     env: { CLAUDE_CONFIG_DIR: acc === 'personal' ? null : dirFor(acc) },
   });
   t.show();
-  vscode.window.showInformationMessage(`Sign in with your "${acc}" account in the browser that opens.`);
+  vscode.window.showInformationMessage(`Sign in with your "${displayName(acc)}" account in the browser that opens.`);
 }
 
 // Delete ~/.claude-<name>. The shared dirs inside are links into .claude,
@@ -113,17 +153,19 @@ function login(acc) {
 // recursively once no link is left in it.
 async function deleteAccount(refresh) {
   const others = listAccounts().filter((a) => a !== 'personal');
-  if (others.length === 0) return vscode.window.showInformationMessage('Claude: there are no accounts to delete besides personal.');
+  const main = displayName('personal');
+  if (others.length === 0) return vscode.window.showInformationMessage(`Claude: there are no accounts to delete besides "${main}".`);
   const pick = await vscode.window.showQuickPick(
-    others.map((a) => ({ label: a, description: label(a) })),
-    { placeHolder: 'Delete which Claude account? (personal cannot be deleted)' }
+    others.map((a) => ({ label: displayName(a), description: label(a), acc: a })),
+    { placeHolder: `Delete which Claude account? ("${main}", the default account, cannot be deleted)` }
   );
   if (!pick) return;
-  const acc = pick.label;
+  const acc = pick.acc;
+  const name = displayName(acc);
   const d = dirFor(acc);
   if (acc === 'personal' || !NAME_RE.test(acc) || norm(path.dirname(d)) !== norm(HOME)) return; // paranoia
   const ok = await vscode.window.showWarningMessage(
-    `Delete the Claude account "${acc}"?`,
+    `Delete the Claude account "${name}"?`,
     { modal: true, detail: `This signs it out and deletes ${d}.\nShared history, skills and plugins in .claude are kept.` },
     'Delete'
   );
@@ -151,8 +193,9 @@ async function deleteAccount(refresh) {
     refresh();
     return;
   }
+  try { await saveName(acc, null); } catch { /* the name entry is harmless */ }
   refresh();
-  vscode.window.showInformationMessage(`Claude: deleted account "${acc}".`);
+  vscode.window.showInformationMessage(`Claude: deleted account "${name}".`);
 }
 
 // An open chat keeps the claude process it started with, so it stays on its old account.
@@ -269,12 +312,12 @@ async function restartChats(acc) {
     return;
   }
   if (!pids.length) {
-    vscode.window.showInformationMessage(`Claude: no Claude chat is running. Your next message starts on "${acc}".`);
+    vscode.window.showInformationMessage(`Claude: no Claude chat is running. Your next message starts on "${displayName(acc)}".`);
     return;
   }
   const { forced } = await stopProcesses(pids);
   vscode.window.showInformationMessage(
-    `Claude: restarted ${pids.length} chat${pids.length > 1 ? 's' : ''} on "${acc}". Send your next message to continue the same conversation.` +
+    `Claude: restarted ${pids.length} chat${pids.length > 1 ? 's' : ''} on "${displayName(acc)}". Send your next message to continue the same conversation.` +
     (forced ? ' (If the chat shows that the process exited or was terminated, click Restart in the chat.)' : ''));
 }
 
@@ -282,8 +325,8 @@ const RESTART = 'Restart Claude chat';
 const NEW_CHAT = 'New conversation';
 async function offerRestart(acc, justSwitched) {
   const msg = justSwitched
-    ? `Claude: switched to "${acc}". Chats that are already open still use their old account. Restart them? (stops any reply in progress)`
-    : `Claude: restart open Claude chats so they use "${acc}"? (stops any reply in progress)`;
+    ? `Claude: switched to "${displayName(acc)}". Chats that are already open still use their old account. Restart them? (stops any reply in progress)`
+    : `Claude: restart open Claude chats so they use "${displayName(acc)}"? (stops any reply in progress)`;
   const b = await vscode.window.showInformationMessage(msg, RESTART, NEW_CHAT);
   if (b === RESTART) await restartChats(acc);
   else if (b === NEW_CHAT) await vscode.commands.executeCommand('claude-vscode.newConversation');
@@ -443,14 +486,14 @@ async function handleLimit(info, refresh) {
   if (!to) {
     const soonest = Math.min(...Object.values(limits()));
     vscode.window.showWarningMessage(
-      `Claude: "${from}" is out of usage and no other logged-in account has usage left.` +
+      `Claude: "${displayName(from)}" is out of usage and no other logged-in account has usage left.` +
       (Number.isFinite(soonest) ? ` The first one resets ${fmtTime(soonest)}.` : ''));
     return;
   }
   if (to !== cur) { await setAccountTracked(to); refresh(); }
   const { forced } = await stopProcesses(mine.map((p) => p.pid));
   const typed = forced ? 'not tried' : await typeContinue(info.sessionId);
-  const head = `Claude: "${from}" is out of usage (resets ${fmtTime(until)}). Switched to "${to}" and restarted the chat. `;
+  const head = `Claude: "${displayName(from)}" is out of usage (resets ${fmtTime(until)}). Switched to "${displayName(to)}" and restarted the chat. `;
   const b = await vscode.window.showInformationMessage(
     head + (typed === true
       ? 'Sent "continue" in the chat.'
@@ -527,30 +570,49 @@ async function setAutoSwitch(on) {
 }
 
 async function addAccount(refresh) {
-  const existing = listAccounts();
-  const name = await vscode.window.showInputBox({
+  const input = await vscode.window.showInputBox({
     title: 'Add Claude account',
-    prompt: 'Account name (lowercase letters, digits, dashes). Its config goes in ' + label('<name>') + '.',
-    placeHolder: 'e.g. client-a',
-    validateInput: (v) => {
-      v = v.trim();
-      if (!NAME_RE.test(v)) return 'Use 1-32 lowercase letters, digits or dashes, starting with a letter or digit.';
-      if (v === 'personal' || existing.includes(v)) return `"${v}" already exists.`;
-      if (fs.existsSync(dirFor(v))) return `${dirFor(v)} already exists but is not a Claude config dir.`;
-      return undefined;
-    },
+    prompt: 'Name for the account. You can rename it later.',
+    placeHolder: 'e.g. Work',
+    validateInput: (v) => nameProblem(v.trim()),
   });
-  if (!name) return;
-  const acc = name.trim();
+  if (!input || nameProblem(input.trim())) return;
+  const name = input.trim();
+  const acc = idFor(name);
   try {
     createAccountDir(acc);
   } catch (err) {
     vscode.window.showErrorMessage(`Account Switch Button for Claude Code: could not create ${dirFor(acc)}: ${err.message}`);
     return;
   }
+  await saveName(acc, name);
   await setAccountTracked(acc);
   refresh();
   login(acc);
+}
+
+// Rename = change the display name only; the folder stays where it is.
+async function renameAccount(acc, refresh) {
+  const accounts = listAccounts();
+  if (!acc) {
+    const pick = await vscode.window.showQuickPick(
+      accounts.map((a) => ({ label: displayName(a), description: label(a), acc: a })),
+      { placeHolder: 'Rename which Claude account?' });
+    if (!pick) return;
+    acc = pick.acc;
+  }
+  if (!accounts.includes(acc)) return;
+  const input = await vscode.window.showInputBox({
+    title: `Rename Claude account "${displayName(acc)}"`,
+    prompt: `New name. Its folder stays ${label(acc)}. Leave empty to go back to "${acc}".`,
+    value: displayName(acc),
+    validateInput: (v) => nameProblem(v.trim() || acc, acc),
+  });
+  if (input === undefined) return;
+  const name = input.trim() || acc;
+  if (nameProblem(name, acc)) return;
+  await saveName(acc, name);
+  refresh();
 }
 
 // ---- Usage per account ----
@@ -594,7 +656,7 @@ function readUsage(acc) {
   return value;
 }
 
-const HOVER_COMMANDS = ['claudeAccountSwitch.switchTo', 'claudeAccountSwitch.loginTo', 'claudeAccountSwitch.restartChat',
+const HOVER_COMMANDS = ['claudeAccountSwitch.switchTo', 'claudeAccountSwitch.loginTo', 'claudeAccountSwitch.rename', 'claudeAccountSwitch.restartChat',
   'claudeAccountSwitch.toggleAutoSwitch', 'claudeAccountSwitch.add', 'claudeAccountSwitch.delete', 'claudeAccountSwitch.login',
   'workbench.action.openSettings'];
 const BAR = 12;
@@ -630,8 +692,9 @@ function buildHover() {
     const isCur = a === cur;
     const state = !loggedIn(a) ? ' · $(circle-slash) not logged in' : lim[a] ? ` · $(error) out of usage until ${esc(fmtTime(lim[a]))}` : '';
     const action = isCur ? '$(check) in use' : cmdLink('$(arrow-swap) Switch', 'claudeAccountSwitch.switchTo', [a]);
+    const rename = cmdLink('$(edit)', 'claudeAccountSwitch.rename', [a]).replace(/"\)$/, 'Rename")');
     out.push('---');
-    out.push(`${isCur ? '$(account)' : '$(person)'} **${esc(a)}**${state} &nbsp;&nbsp; ${action}`);
+    out.push(`${isCur ? '$(account)' : '$(person)'} **${esc(displayName(a))}** ${rename}${state} &nbsp;&nbsp; ${action}`);
     out.push('');
     const u = loggedIn(a) ? readUsage(a) : null;
     if (u) {
@@ -675,7 +738,7 @@ async function switchTo(acc, refresh) {
   await setAccountTracked(acc);
   refresh();
   if (!loggedIn(acc)) {
-    const b = await vscode.window.showWarningMessage(`Claude: switched to "${acc}", which is not logged in yet.`, 'Log in now');
+    const b = await vscode.window.showWarningMessage(`Claude: switched to "${displayName(acc)}", which is not logged in yet.`, 'Log in now');
     if (b) login(acc);
     return;
   }
@@ -692,7 +755,7 @@ function activate(context) {
   const refresh = () => {
     const acc = currentAccount();
     const warn = acc !== 'other' && !loggedIn(acc);
-    item.text = `${claudeIcon()} ${acc}${warn ? ' (not logged in)' : ''}${autoSwitchOn() ? ' $(sync)' : ''}`;
+    item.text = `${claudeIcon()} ${displayName(acc)}${warn ? ' (not logged in)' : ''}${autoSwitchOn() ? ' $(sync)' : ''}`;
     item.tooltip = buildHover();
     item.backgroundColor = acc === 'personal' ? undefined : new vscode.ThemeColor('statusBarItem.warningBackground');
     item.show();
@@ -713,6 +776,7 @@ function activate(context) {
     }),
     // Used by the hover's buttons.
     vscode.commands.registerCommand('claudeAccountSwitch.switchTo', (acc) => switchTo(String(acc), refresh)),
+    vscode.commands.registerCommand('claudeAccountSwitch.rename', (acc) => renameAccount(typeof acc === 'string' ? acc : undefined, refresh)),
     vscode.commands.registerCommand('claudeAccountSwitch.loginTo', (acc) => { if (listAccounts().includes(String(acc))) login(String(acc)); }),
     vscode.commands.registerCommand('claudeAccountSwitch.restartChat', () => offerRestart(currentAccount(), false)),
     vscode.commands.registerCommand('claudeAccountSwitch.toggleAutoSwitch', () => setAutoSwitch(!autoSwitchOn())),
@@ -723,7 +787,7 @@ function activate(context) {
       const picks = [{ label: 'Switch to', kind: vscode.QuickPickItemKind.Separator }];
       for (const a of accounts) {
         picks.push({
-          label: (a === cur ? '$(check) ' : '$(blank) ') + a,
+          label: (a === cur ? '$(check) ' : '$(blank) ') + displayName(a),
           description: label(a) + (loggedIn(a) ? '' : '  (not logged in)') +
             (lim[a] ? `  (out of usage until ${fmtTime(lim[a])})` : ''),
           value: { op: 'switch', acc: a },
@@ -737,19 +801,21 @@ function activate(context) {
         value: { op: 'auto' },
       });
       picks.push({ label: '$(add) Add a new account...', value: { op: 'add' } });
+      picks.push({ label: '$(edit) Rename an account...', value: { op: 'rename' } });
       if (accounts.length > 1) picks.push({ label: '$(trash) Delete an account...', value: { op: 'delete' } });
-      const choice = await vscode.window.showQuickPick(picks, { placeHolder: `Claude account for new sessions (now: ${cur})` });
+      const choice = await vscode.window.showQuickPick(picks, { placeHolder: `Claude account for new sessions (now: ${displayName(cur)})` });
       if (!choice || !choice.value) return;
       const { op, acc } = choice.value;
       if (op === 'add') return addAccount(refresh);
       if (op === 'delete') return deleteAccount(refresh);
+      if (op === 'rename') return renameAccount(undefined, refresh);
       if (op === 'restart') return offerRestart(cur, false);
       if (op === 'auto') return setAutoSwitch(!autoSwitchOn());
       return switchTo(acc, refresh);
     }),
     watchTranscripts((info) => onLimitHit(info, refresh)),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration(`${SECTION}.${KEY}`) || e.affectsConfiguration(`claudeAccountSwitch.${AUTO_KEY}`)) refresh();
+      if (e.affectsConfiguration(`${SECTION}.${KEY}`) || e.affectsConfiguration('claudeAccountSwitch')) refresh();
     }),
     vscode.window.onDidCloseTerminal(() => refresh()),
     vscode.window.onDidChangeWindowState((s) => { if (s.focused) refresh(); })
@@ -758,4 +824,4 @@ function activate(context) {
 }
 
 function deactivate() {}
-module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts, typeKeys, readUsage, buildHover } };
+module.exports = { activate, deactivate, _test: { stopProcesses, ctrlCStatus, limitInfo, handleLimit, watchTranscripts, typeKeys, readUsage, buildHover, idFor, nameProblem, displayName } };

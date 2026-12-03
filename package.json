@@ -2,7 +2,7 @@
   "name": "claude-code-account-switch-button",
   "displayName": "Account Switch Button for Claude Code",
   "description": "Unofficial. Switch the Claude Code extension between accounts (personal, work, ...) from a status-bar button.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "publisher": "Nickchung",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -22,6 +22,7 @@
     "commands": [
       { "command": "claudeAccountSwitch.pick", "title": "Claude: Switch Account" },
       { "command": "claudeAccountSwitch.add", "title": "Claude: Add Account" },
+      { "command": "claudeAccountSwitch.rename", "title": "Claude: Rename Account" },
       { "command": "claudeAccountSwitch.delete", "title": "Claude: Delete Account" },
       { "command": "claudeAccountSwitch.restartChat", "title": "Claude: Restart Chats on Current Account" },
       { "command": "claudeAccountSwitch.login", "title": "Claude: Log In Again to Current Account" },
@@ -30,6 +31,13 @@
     "configuration": {
       "title": "Account Switch Button for Claude Code",
       "properties": {
+        "claudeAccountSwitch.accountNames": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {},
+          "scope": "application",
+          "markdownDescription": "Names shown for the accounts, by account id: `personal` is the default `.claude` folder, any other `<id>` is a `.claude-<id>` folder. Change them with **Claude: Rename Account** or the pencil next to an account in the button's hover. Renaming never moves a folder."
+        },
         "claudeAccountSwitch.autoSwitchOnLimit": {
           "type": "boolean",
           "default": false,

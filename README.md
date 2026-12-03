@@ -22,7 +22,7 @@ example **personal**.
 **Hover over it** to see every account with its claude.ai usage, and buttons for everything:
 
 - for each account: usage bars for the 5-hour session limit and the weekly limits, with their reset
-  times, and a **Switch** button (or **Log in** if it is not logged in yet);
+  times, a **Switch** button (or **Log in** if it is not logged in yet) and a pencil to rename it;
 - **Restart chats**, **Auto-switch: on/off**, **Add account**, **Delete account** and **Log in again**.
 
 The usage numbers are the ones Claude Code itself last saved for that account, so they are only as
@@ -37,15 +37,23 @@ then shows 0%.
 | **Restart Claude chats on this account...** | Make the chats that are already open use the selected account (see below). |
 | **Auto-switch when out of usage** | Turn automatic switching on or off (see below). Off by default. |
 | **Add a new account...** | Create an account and log in to it. |
-| **Delete an account...** | Sign an account out and delete its folder. Not offered for `personal`. |
+| **Rename an account...** | Change the name shown for an account. |
+| **Delete an account...** | Sign an account out and delete its folder. Not offered for the default account. |
 
-The button is orange while an account other than `personal` is selected.
+The first account is the default one, which uses Claude Code's own `.claude` folder; it is called
+`personal` until you rename it. The button is orange while any other account is selected.
 
 ### Adding an account
 
 1. Click the button, then **Add a new account...**.
-2. Enter a name, for example `work` (lowercase letters, digits and dashes).
+2. Enter a name, for example `Work`. Any name of up to 40 characters works.
 3. A terminal opens with a Claude login for that account. Sign in with that account in the browser.
+
+### Renaming an account
+
+Click the pencil next to the account in the hover, or **Rename an account...** in the menu. Every
+account can be renamed, the default one too. Only the shown name changes: the account keeps its
+folder, its login and its chats. Leave the name empty to go back to the original one.
 
 > Log in only through this terminal login. Signing in from the Claude Code chat's own sign-in
 > screen always saves the login to the `personal` account, whichever account is selected.
@@ -98,6 +106,7 @@ hand clears its out-of-usage mark.
 |---|---|
 | `Claude: Switch Account` | Opens the button's menu. |
 | `Claude: Add Account` | Same as **Add a new account...**. |
+| `Claude: Rename Account` | Same as **Rename an account...**. |
 | `Claude: Delete Account` | Same as **Delete an account...**. |
 | `Claude: Restart Chats on Current Account` | Restarts the open chats on the selected account. |
 | `Claude: Log In Again to Current Account` | Opens the terminal login for the selected account, for example when its login has expired. |
@@ -106,7 +115,9 @@ hand clears its out-of-usage mark.
 ## How it works
 
 - Each account has its own Claude config folder in your home folder (`%USERPROFILE%` on Windows):
-  `personal` is `.claude`, any other account `<name>` is `.claude-<name>`.
+  the default account is `.claude`, any other account is `.claude-<id>`, where `<id>` is made
+  from the ASCII letters and digits of the name it was created with (`.claude-account` if none).
+  The names you see are stored in the user setting `claudeAccountSwitch.accountNames`.
 - Switching sets or removes `CLAUDE_CONFIG_DIR` in your user setting `claudeCode.environmentVariables`
   (stored in the remote machine's settings in a Remote-SSH window).
   Claude Code passes it to every new Claude process it starts. Other entries in that setting are kept.

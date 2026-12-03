@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Rename any account, including the default `personal` one: the pencil next to it in the hover,
+  **Rename an account...** in the menu, or `Claude: Rename Account`. Only the shown name changes;
+  the account's folder stays where it is. Names are kept in the setting `claudeAccountSwitch.accountNames`.
+- New accounts can have any name (spaces, accents, other scripts). Their folder is named after the
+  ASCII letters and digits in the name, or `.claude-account` if there are none.
+
 ## 1.4.0
 
 - Hovering the status-bar button shows every account with usage bars (5-hour session and weekly
